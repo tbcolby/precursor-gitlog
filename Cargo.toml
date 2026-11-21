@@ -1,16 +1,22 @@
 [package]
 name = "gitlog"
-version = "0.1.0"
+version = "0.2.0"
 authors = ["Tyler Colby"]
 edition = "2021"
-description = "Git log viewer for Precursor"
+description = "Git log viewer for Precursor: browse a git log sent over the LAN (no git on the device)"
+license = "Apache-2.0"
 
+# Lives at xous-core/apps/gitlog/ (see xous-dev-toolkit/bin/integrate).
 [dependencies]
-xous = "0.9.64"
-xous-ipc = "0.10.2"
-log-server = { package = "xous-api-log", version = "0.1.61" }
-log = "0.4"
-xous-names = { package = "xous-api-names", version = "0.9.63" }
+log = "0.4.14"
+num-derive = { version = "0.4.2", default-features = false }
+num-traits = { version = "0.2.14", default-features = false }
+xous = "0.9.71"
+log-server = { package = "xous-api-log", version = "0.1.70" }
+xous-names = { package = "xous-api-names", version = "0.9.72" }
 gam = { path = "../../services/gam" }
-num-derive = { version = "0.3", default-features = false }
-num-traits = { version = "0.2", default-features = false }
+precursor-appkit = { path = "../../libs/precursor-appkit" }
+gitlog-core = { path = "core" }
+
+[features]
+default = []

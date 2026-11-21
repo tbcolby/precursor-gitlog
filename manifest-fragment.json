@@ -1,0 +1,14 @@
+{
+    "gitlog": {
+        "context_name": "Git Log Viewer",
+        "menu_name": {
+            "appmenu.gitlog": {
+                "en": "Git Log Viewer",
+                "en-tts": "Git Log Viewer",
+                "fr": "Git Log Viewer",
+                "ja": "Git Log Viewer",
+                "zh": "Git Log Viewer"
+            }
+        }
+    }
+}

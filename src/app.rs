@@ -218,7 +218,8 @@ impl App {
         let y = s.para(top, bottom, GlyphStyle::Small, "One-time code:");
         let y = s.para(y, bottom, GlyphStyle::ExtraLarge, &code);
         let y = s.para(y, bottom, GlyphStyle::Small, "On a computer on the same network, in a git repository:");
-        let y = s.para(y, bottom, GlyphStyle::Monospace, &format!("(echo {code}; git log) | nc <device-ip> {IMPORT_PORT}"));
+        let y = s.para(y, bottom, GlyphStyle::Monospace, &format!("(echo {code}; git log) | nc <ip> {IMPORT_PORT}"));
+        let y = s.para(y, bottom, GlyphStyle::Small, "<ip> is this device's address, in its network settings.");
         let y = s.para(
             y,
             bottom,

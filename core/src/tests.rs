@@ -1,5 +1,5 @@
 use crate::app::{Action, GitApp, Saved, Screen, Source, SAVED_VERSION};
-use crate::parse::{clip, normalize_date, parse_git_log, Commit, MAX_COMMITS};
+use crate::parse::{clip, clip_px, normalize_date, parse_git_log, Commit, MAX_COMMITS};
 use crate::sample::SAMPLE_LOG;
 use precursor_appkit_core::keys::Key;
 
@@ -334,9 +334,7 @@ fn the_parser_is_actually_used_by_the_ui_path() {
     // Audit: parse_git_log was dead code; the app could only show the sample.
     let mut app = GitApp::new();
     app.load_text("1111111 imported one\n2222222 imported two\n", Source::Imported).unwrap();
-    assert_eq!(app.row_label(0, 30), "1111111 imported one");
-    assert_eq!(app.row_label(1, 30), "2222222 imported two");
-    assert_eq!(app.row_label(2, 30), "");
+    assert_eq!(app.row_labels(300), ["1111111 imported one", "2222222 imported two"]);
 }
 
 #[test]
@@ -541,4 +539,44 @@ fn saved_roundtrip_and_versions() {
 fn selected_meta_shows_author_and_date() {
     let app = GitApp::new();
     assert_eq!(app.selected_meta(), "Alice Chen · 2026-02-13 09:15");
+}
+
+#[test]
+fn a_subject_in_parentheses_is_not_a_decoration() {
+    let c = parse_git_log("1111111 (fix) the parser\n2222222 (see below) tidy up\n3333333 plain\n");
+    assert_eq!(c.iter().map(|c| c.subject.as_str()).collect::<Vec<_>>(), ["(fix) the parser", "(see below) tidy up", "plain"]);
+    assert!(c.iter().all(|c| c.refs.is_empty()));
+    // A decorated log still splits, except where the text can't be ref names.
+    let c = parse_git_log("1111111 (HEAD -> main, origin/main) one\n2222222 (tag: v1(b)) two\n3333333 (see below) three\n");
+    assert_eq!(c[0].refs, "HEAD -> main, origin/main");
+    assert_eq!((c[1].refs.as_str(), c[1].subject.as_str()), ("tag: v1(b)", "two"));
+    assert_eq!((c[2].refs.as_str(), c[2].subject.as_str()), ("", "(see below) three"));
+}
+
+#[test]
+fn a_subject_over_several_lines_is_joined_like_git_does() {
+    let c = parse_git_log("commit 1111111\nAuthor: A <a@b>\nDate:   now\n\n    First line\n    of the subject\n\n        indented code\n    rest\n");
+    assert_eq!(c[0].subject, "First line of the subject");
+    assert_eq!(c[0].body, "    indented code\nrest");
+}
+
+#[test]
+fn rows_are_cut_by_width_not_count() {
+    let narrow = clip_px(&"i".repeat(100), 200);
+    let wide = clip_px(&"W".repeat(100), 200);
+    assert!(narrow.chars().count() > 2 * wide.chars().count());
+    assert!(wide.ends_with('…'));
+    assert_eq!(clip_px("short", 200), "short");
+    assert_eq!(clip_px("", 0), "");
+    // A long log only makes the rows that can be seen, and always the selected one.
+    let log: String = (0..500).map(|i| format!("{:07x} commit {i}\n", i + 1)).collect();
+    let mut app = GitApp::new();
+    app.load_text(&log, Source::Imported).unwrap();
+    for _ in 0..300 {
+        key(&mut app, Key::Down);
+    }
+    let rows = app.row_labels(300);
+    assert_eq!(rows.len(), 500);
+    assert_eq!(rows[300], "000012d commit 300");
+    assert!(rows[0].is_empty() && rows[499].is_empty());
 }

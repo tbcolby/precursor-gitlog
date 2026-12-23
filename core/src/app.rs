@@ -1,7 +1,7 @@
 //! Screen state machine. The shell maps device keys to `Key`, calls
 //! [`GitApp::on_key`], performs the returned [`Action`], and draws the fields.
 
-use crate::parse::{clip, parse_git_log, Commit};
+use crate::parse::{clip, clip_px, parse_git_log, Commit};
 use crate::sample::SAMPLE_LOG;
 use precursor_appkit_core::keys::Key;
 use precursor_appkit_core::layout::ListState;
@@ -158,9 +158,24 @@ impl GitApp {
         }
     }
 
-    /// List row text for commit `i` of `filtered`.
-    pub fn row_label(&self, filtered_index: usize, max_subject: usize) -> String {
-        self.filtered.get(filtered_index).and_then(|&i| self.commits.get(i)).map(|c| c.summary(max_subject)).unwrap_or_default()
+    /// List rows, cut to about `px` pixels. Only the ones on screen are made
+    /// (the rest are empty): a full log is 2000 rows, redrawn on every key.
+    pub fn row_labels(&self, px: usize) -> Vec<String> {
+        let seen = self.list.top..self.list.top + self.list_rows.max(24) + 1;
+        let label = |(n, &i): (usize, &usize)| match self.commits.get(i) {
+            Some(c) if seen.contains(&n) => clip_px(&format!("{} {}", c.short_hash(), c.subject), px),
+            _ => String::new(),
+        };
+        self.filtered.iter().enumerate().map(label).collect()
+    }
+
+    /// Key hints for the list.
+    pub fn list_hint(&self) -> &'static str {
+        match (self.filter.is_empty(), self.source) {
+            (false, _) => "↑↓ · ⏎ open · / find · Backspace show all · F4 quit",
+            (true, Source::Sample) => "↑↓ · ⏎ open · / find · F1 import your own · F4 quit",
+            (true, Source::Imported) => "↑↓ · ⏎ open · / find · F1 import · F3 sample · F4 quit",
+        }
     }
 
     /// Author and date of the selected commit, for the line under the list.

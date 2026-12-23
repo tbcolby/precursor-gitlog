@@ -16,7 +16,9 @@ pub use precursor_appkit::keys::Key;
 /// PDDB dictionary and key for the imported log.
 pub const DICT: &str = "gitlog";
 const LOG_KEY: &str = "log";
-const MARGIN: isize = 8;
+const MARGIN: isize = 6;
+/// Advance of one Monospace character in pixels.
+const MONO_W: isize = 8;
 
 pub struct App {
     screen: Screen,
@@ -161,7 +163,7 @@ impl App {
 
     fn draw_list(&mut self) {
         let top = self.screen.header(&self.core.title());
-        let mut bottom = self.screen.footer("↑↓ · ⏎ open · / find · F1 import · ⌫ quit");
+        let mut bottom = self.screen.footer(self.core.list_hint());
         let h = self.screen.line_height(GlyphStyle::Small);
         let note = if self.core.status.is_empty() { self.core.selected_meta() } else { self.core.status.clone() };
         if !note.is_empty() {
@@ -177,24 +179,23 @@ impl App {
             self.text(top + 8, GlyphStyle::Regular, "No commits match the filter. Backspace clears it.");
             return;
         }
-        // Roughly 9 px per Regular character; the hash and a space take 8.
-        let max_subject = (((self.screen.size().x - 36) / 9) as usize).saturating_sub(8).max(8);
-        let labels: Vec<String> = (0..self.core.filtered.len()).map(|i| self.core.row_label(i, max_subject)).collect();
+        // The box less the marker in front of the row and the scroll arrow after it.
+        let labels = self.core.row_labels((self.screen.size().x - 2 * MARGIN - 34).max(80) as usize);
         self.core.list_rows = self.screen.list(top, bottom, &labels, &self.core.list);
     }
 
     fn draw_detail(&mut self) {
         let pos = format!("Commit {}/{}", self.core.list.selected + 1, self.core.filtered.len());
         let top = self.screen.header(&pos);
-        let bottom = self.screen.footer("↑↓ scroll · ←→ prev/next · ⌫ back");
-        let h = self.screen.line_height(GlyphStyle::Small);
+        let bottom = self.screen.footer("↑↓ scroll · ←→ prev/next · Backspace back");
+        let h = self.screen.line_height(GlyphStyle::Monospace);
         self.core.detail_rows = (((bottom - top) / h).max(1)) as usize;
-        self.core.detail_width = (((self.screen.size().x - 2 * MARGIN) / 8) as usize).max(10);
+        self.core.detail_width = (((self.screen.size().x - 2 * MARGIN - 1) / MONO_W) as usize).max(10);
         self.core.detail_top = self.core.detail_top.min(self.core.max_detail_top());
         let lines = self.core.detail_lines();
         let mut y = top;
         for line in lines.iter().skip(self.core.detail_top).take(self.core.detail_rows) {
-            self.screen.text_in(Point::new(MARGIN, y), Point::new(self.screen.size().x - MARGIN, y + h), GlyphStyle::Small, line);
+            self.screen.text_in(Point::new(MARGIN, y), Point::new(self.screen.size().x - MARGIN, y + h), GlyphStyle::Monospace, line);
             y += h;
         }
         if self.core.detail_top + self.core.detail_rows < lines.len() {
@@ -204,14 +205,14 @@ impl App {
 
     fn draw_search(&self) {
         let top = self.screen.header("Filter");
-        self.screen.footer("⏎ apply · F3 clear · ⌫ delete · F4 cancel");
+        self.screen.footer("⏎ apply · F3 clear · F4 cancel");
         let y = self.text(top + 4, GlyphStyle::Regular, "Find in hash, refs, author, message:");
         self.text(y + 8, GlyphStyle::Monospace, &self.core.search.display_with_cursor('|'));
     }
 
     fn draw_import(&self) {
         let top = self.screen.header("Import a git log");
-        let bottom = self.screen.footer("⌫ cancel and stop listening");
+        let bottom = self.screen.footer("Backspace: cancel and stop listening");
         let code = self.core.import_code.clone().unwrap_or_default();
         let s = &self.screen;
         let y = s.para(top, bottom, GlyphStyle::Small, "One-time code:");

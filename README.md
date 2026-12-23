@@ -11,6 +11,7 @@ Version 0.2. Not yet run on Renode or hardware: `capture.py` is written but unru
 - Parses the default `git log` format, `--format=fuller`, `--stat` and `-p` output (the stat and diff parts are skipped) and `--oneline`. LF and CRLF.
 - List of `hash subject`, with the author and date of the selected commit underneath.
 - Detail screen: full hash, ref decorations (`HEAD -> main, tag: v1`), merge parents, author, email, normalised date and the whole message, word-wrapped and scrollable. Left and Right step to the previous and next commit.
+- A subject wrapped over several lines is joined into one, as git does.
 - Filter (case-insensitive) over hash, refs, author, email and message.
 - Up to 2000 commits and 64 KB of log text. Larger input is cut (the partial last line is dropped) and the status line says so.
 - The imported log is kept in the PDDB and shown again at the next start. F3 on the list goes back to the sample.
@@ -47,12 +48,12 @@ Dictionary `gitlog`, one key `log`: a versioned JSON record holding the log text
 
 - Dates are shown as git printed them, reformatted to `YYYY-MM-DD HH:MM`; the time zone is dropped, not applied. Unix-timestamp and relative dates are shown as text.
 - `git log --graph` output is not parsed (graph characters precede the hash). `--pretty=format:` custom layouts are not parsed unless they look like `hash subject`.
-- A one-line input needs hashes of at least 7 hex digits.
+- A one-line input needs hashes of at least 7 hex digits. `git log --oneline --decorate` prints refs where a subject could start, so in a decorated log a subject beginning with one word in parentheses, like `(fix) the parser`, is taken for a ref.
 - Diffs are not shown, only messages.
 
 ## Layout
 
-- `core/` (`gitlog-core`): `parse.rs` (parser, clipping, date normalisation), `xfer.rs` (code and handshake), `app.rs` (screen state), `sample.rs`. No Xous dependencies; 38 host tests.
+- `core/` (`gitlog-core`): `parse.rs` (parser, clipping, date normalisation), `xfer.rs` (code and handshake), `app.rs` (screen state), `sample.rs`. No Xous dependencies; 41 host tests.
 - `src/`: Xous shell on `precursor-appkit`; `net.rs` is the import worker thread.
 - `manifest-fragment.json`: the `gitlog` entry for `apps/manifest.json`. `capture.py`: Renode sequence (unrun).
 

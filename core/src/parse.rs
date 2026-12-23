@@ -160,6 +160,47 @@ pub fn normalize_date(raw: &str) -> String {
 
 fn is_hash(s: &str, min: usize) -> bool { (min..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_hexdigit()) }
 
+/// Rough width in pixels of `c` in the device's Regular font, erring wide.
+fn char_px(c: char) -> usize {
+    match c {
+        'i' | 'j' | 'l' | '.' | ',' | ':' | ';' | '\'' | '|' | '!' | '(' | ')' | '[' | ']' | ' ' => 5,
+        'f' | 't' | 'r' | '-' | '/' | '"' => 6,
+        'm' | 'w' | 'M' | 'W' | '@' | '%' => 13,
+        c if c.is_ascii_uppercase() || c == '&' => 10,
+        c if (c as u32) < 0x250 => 9,
+        _ => 17,
+    }
+}
+
+/// Cut to about `px` pixels of Regular text, adding `…` when something was dropped.
+pub fn clip_px(s: &str, px: usize) -> String {
+    if s.chars().map(char_px).sum::<usize>() <= px {
+        return s.to_string();
+    }
+    let mut left = px.saturating_sub(13); // the ellipsis
+    let mut out = String::new();
+    for c in s.chars() {
+        let w = char_px(c);
+        if w > left {
+            break;
+        }
+        left -= w;
+        out.push(c);
+    }
+    out.truncate(out.trim_end().len());
+    out.push('…');
+    out
+}
+
+/// Is `s` what git prints between the parentheses: `HEAD -> main, tag: v1, origin/main`?
+/// Ref names have no spaces, so most other text in parentheses isn't.
+fn is_decoration(s: &str) -> bool {
+    s.split(", ").all(|r| {
+        let name = r.strip_prefix("HEAD -> ").or_else(|| r.strip_prefix("tag: ")).unwrap_or(r);
+        !name.is_empty() && !name.contains(' ')
+    })
+}
+
 /// Split `abc123 (HEAD -> main) rest` into hash, decorations and the rest.
 fn hash_refs_rest(line: &str, min_hash: usize) -> Option<(&str, String, &str)> {
     let line = line.trim_end();
@@ -171,7 +212,9 @@ fn hash_refs_rest(line: &str, min_hash: usize) -> Option<(&str, String, &str)> {
         return None;
     }
     if let Some(inner) = rest.strip_prefix('(') {
-        if let Some(close) = inner.find(')') {
+        // A ref name can hold parentheses, so the end is one followed by a space or nothing.
+        let close = inner.match_indices(')').map(|(i, _)| i).find(|&i| matches!(inner[i + 1..].chars().next(), None | Some(' ')));
+        if let Some(close) = close.filter(|&i| is_decoration(&inner[..i])) {
             return Some((hash, inner[..close].to_string(), inner[close + 1..].trim_start()));
         }
     }
@@ -199,11 +242,11 @@ pub fn parse_git_log(raw: &str) -> Vec<Commit> {
 
 fn finish(c: &mut Option<(Commit, Vec<String>)>, out: &mut Vec<Commit>) {
     if let Some((mut commit, lines)) = c.take() {
-        let msg = lines.join("\n");
-        let msg = msg.trim();
-        let mut it = msg.lines();
-        commit.subject = it.next().unwrap_or("").trim().to_string();
-        commit.body = it.collect::<Vec<_>>().join("\n").trim().to_string();
+        // As git does it: the subject is the whole first paragraph on one line.
+        let mut it = lines.iter().map(|l| l.as_str()).skip_while(|l| l.trim().is_empty());
+        let subject: Vec<&str> = it.by_ref().take_while(|l| !l.trim().is_empty()).map(str::trim).collect();
+        commit.subject = subject.join(" ");
+        commit.body = it.collect::<Vec<_>>().join("\n").trim_matches('\n').trim_end().to_string();
         out.push(commit);
     }
 }
@@ -262,6 +305,12 @@ fn parse_medium(raw: &str) -> Vec<Commit> {
 
 fn parse_oneline(raw: &str) -> Vec<Commit> {
     let mut out = Vec::new();
+    // `abc1234 (fix) the parser` is a subject, unless this log is decorated at
+    // all: then HEAD or a tag shows up somewhere. (Git adds no decorations to
+    // piped output unless told to.)
+    let decorated = raw.lines().filter_map(|l| hash_refs_rest(l, 7)).any(|(_, refs, _)| {
+        refs.split(", ").any(|r| r == "HEAD" || r.starts_with("HEAD -> ") || r.starts_with("tag: "))
+    });
     for line in raw.lines() {
         let line = line.strip_suffix('\r').unwrap_or(line);
         // Graph characters (`--graph`) before the hash are not handled: lines must start with it.
@@ -270,8 +319,12 @@ fn parse_oneline(raw: &str) -> Vec<Commit> {
                 continue; // a bare hash is more likely a hash list than a log
             }
             let mut c = Commit::new(hash, "", "", "");
-            c.refs = refs;
-            c.subject = subject.trim().to_string();
+            if decorated {
+                c.refs = refs;
+                c.subject = subject.trim().to_string();
+            } else {
+                c.subject = line[hash.len()..].trim().to_string();
+            }
             out.push(c);
             if out.len() >= MAX_COMMITS {
                 break;

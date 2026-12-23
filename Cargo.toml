@@ -1,6 +1,6 @@
 [package]
 name = "gitlog"
-version = "0.2.0"
+version = "0.3.0"
 authors = ["Tyler Colby"]
 edition = "2021"
 description = "Git log viewer for Precursor: browse a git log sent over the LAN (no git on the device)"

@@ -4,19 +4,21 @@
 //! device's screen, ends after `TIMEOUT_SECS`, and can be cancelled at any moment.
 
 use std::io::{ErrorKind, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpListener;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gitlog_core::xfer::{handshake, Handshake, IMPORT_PORT, MAX_ATTEMPTS, MAX_IMPORT_BYTES, TIMEOUT_SECS};
 
 const RUNNING: usize = 0;
 const CANCELLED: usize = 2;
 const TIMED_OUT: usize = 3;
-const DONE: usize = 9;
 /// Reads wake this often to notice a cancel or the deadline.
-const POLL: Duration = Duration::from_secs(2);
+const POLL: Duration = Duration::from_secs(1);
+/// How often to look for a caller, a cancel or the deadline. Nothing is woken by a
+/// connection to ourselves: without a network there is nothing to connect with.
+const LOOK: Duration = Duration::from_millis(250);
 
 pub struct Import {
     pub id: usize,
@@ -33,40 +35,28 @@ impl Import {
         let (flag, slot) = (stop.clone(), payload.clone());
         std::thread::spawn(move || {
             let result = serve(&code, &flag, &slot);
-            flag.store(DONE, Ordering::SeqCst); // the deadline thread then does nothing
             let (ok, value) = match result {
                 Ok(n) => (1, n),
                 Err(code) => (0, code),
             };
             xous::send_message(cid, xous::Message::new_scalar(opcode, id, ok, value, 0)).ok();
         });
-        let flag = stop.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_secs(TIMEOUT_SECS));
-            if flag.compare_exchange(RUNNING, TIMED_OUT, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
-                wake();
-            }
-        });
         Import { id, stop, payload }
     }
 
-    /// Stop listening. The worker unblocks within a moment and exits.
+    /// Stop listening. The worker notices within a moment and exits.
     pub fn cancel(&self) {
-        if self.stop.compare_exchange(RUNNING, CANCELLED, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
-            wake();
-        }
+        self.stop.store(CANCELLED, Ordering::SeqCst);
     }
 
     /// The received bytes of a finished import.
     pub fn take_payload(&self) -> Option<Vec<u8>> { self.payload.lock().ok().and_then(|mut p| p.take()) }
 }
 
-/// Wake a blocking `accept` by connecting to ourselves.
-fn wake() { TcpStream::connect(("127.0.0.1", IMPORT_PORT)).ok(); }
-
-fn stopped(stop: &AtomicUsize) -> Option<usize> {
+fn stopped(stop: &AtomicUsize, began: Instant) -> Option<usize> {
     match stop.load(Ordering::SeqCst) {
-        RUNNING => None,
+        RUNNING if began.elapsed().as_secs() < TIMEOUT_SECS => None,
+        RUNNING => Some(TIMED_OUT),
         reason => Some(reason),
     }
 }
@@ -77,19 +67,28 @@ fn serve(code: &str, stop: &AtomicUsize, slot: &Mutex<Option<Vec<u8>>>) -> Resul
         log::warn!("import: bind failed: {:?}", e);
         1usize
     })?;
+    listener.set_nonblocking(true).map_err(|_| 1usize)?;
+    let began = Instant::now();
     let mut attempts = 0;
     loop {
-        let accepted = listener.accept();
-        if let Some(reason) = stopped(stop) {
+        if let Some(reason) = stopped(stop, began) {
             return Err(reason);
         }
-        let Ok((mut stream, peer)) = accepted else { return Err(4) };
+        let mut stream = match listener.accept() {
+            Ok((stream, _)) => stream,
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                std::thread::sleep(LOOK);
+                continue;
+            }
+            Err(_) => return Err(4),
+        };
+        stream.set_nonblocking(false).ok();
         stream.set_read_timeout(Some(POLL)).ok();
         let mut buf: Vec<u8> = Vec::new();
         let mut body_start = None;
         let mut chunk = [0u8; 1024];
         loop {
-            if let Some(reason) = stopped(stop) {
+            if let Some(reason) = stopped(stop, began) {
                 return Err(reason);
             }
             match stream.read(&mut chunk) {
@@ -114,13 +113,13 @@ fn serve(code: &str, stop: &AtomicUsize, slot: &Mutex<Option<Vec<u8>>>) -> Resul
             attempts += 1;
             log::warn!("import: rejected a client ({attempts}/{MAX_ATTEMPTS})");
             if attempts >= MAX_ATTEMPTS {
-                stop.store(CANCELLED, Ordering::SeqCst);
                 return Err(5);
             }
             continue;
         };
-        log::info!("import: accepted {:?}", peer);
-        let mut body = buf.split_off(off);
+        log::info!("import: accepted a client");
+        let mut body = buf;
+        body.drain(..off); // in place: two copies of 64 KB might not fit
         let capped = body.len() >= MAX_IMPORT_BYTES;
         body.truncate(MAX_IMPORT_BYTES);
         if capped {

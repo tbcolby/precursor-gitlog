@@ -5,6 +5,7 @@
 //! The device has no git. A log gets here by being sent over the local
 //! network (see [`xfer`]) and is then kept in the PDDB as text.
 
+pub mod activity;
 pub mod app;
 pub mod parse;
 pub mod sample;

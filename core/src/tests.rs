@@ -289,6 +289,7 @@ fn date_formats() {
     assert_eq!(normalize_date("1763676131 -0800"), "1763676131 -0800");
     assert_eq!(normalize_date(""), "");
     assert_eq!(normalize_date("2026-13-40 99:99"), "2026-13-40 99:99");
+    assert_eq!(normalize_date("Mon Feb 30 09:03:00 2026 +0100"), "Mon Feb 30 09:03:00 202…");
     assert_eq!(normalize_date(&"x".repeat(100)).chars().count(), 24);
 }
 
@@ -299,33 +300,33 @@ fn key(app: &mut GitApp, k: Key) -> Action { app.on_key(k) }
 #[test]
 fn sample_log_loads_and_is_labelled() {
     let app = GitApp::new();
-    assert_eq!(app.commits.len(), 10);
+    assert_eq!(app.total(), 10);
     assert_eq!(app.source, Source::Sample);
     assert!(app.title().ends_with("(sample)"));
     assert_eq!(app.filtered.len(), 10);
     // The demo has no real person's address (audit: a real address was embedded).
-    for c in &app.commits {
+    for c in app.log.as_ref().unwrap().iter() {
         assert!(c.email.ends_with("@example.com"), "{}", c.email);
     }
     assert!(!SAMPLE_LOG.contains("colbysdatamovers"));
-    assert!(app.commits.iter().any(|c| !c.merge.is_empty()));
-    assert!(app.commits.iter().any(|c| c.subject.contains("Zoë")));
+    assert!(app.log.as_ref().unwrap().iter().any(|c| !c.merge.is_empty()));
+    assert!(app.log.as_ref().unwrap().iter().any(|c| c.subject.contains("Zoë")));
 }
 
 #[test]
 fn import_replaces_sample_and_clears_the_label() {
     let mut app = GitApp::new();
-    assert_eq!(app.load_text(MEDIUM, Source::Imported), Ok(3));
+    assert_eq!(app.load(MEDIUM.to_string(), Source::Imported), Ok(3));
     assert_eq!(app.source, Source::Imported);
     assert_eq!(app.title(), "Git Log: 3");
-    assert_eq!(app.commits[0].subject, "Fix the thing in parser");
+    assert_eq!(app.log.as_ref().unwrap().get(0).unwrap().subject, "Fix the thing in parser");
 }
 
 #[test]
 fn bad_import_changes_nothing() {
     let mut app = GitApp::new();
-    assert!(app.load_text("not a log", Source::Imported).is_err());
-    assert_eq!(app.commits.len(), 10);
+    assert!(app.load("not a log".into(), Source::Imported).is_err());
+    assert_eq!(app.total(), 10);
     assert_eq!(app.source, Source::Sample);
 }
 
@@ -333,8 +334,9 @@ fn bad_import_changes_nothing() {
 fn the_parser_is_actually_used_by_the_ui_path() {
     // Audit: parse_git_log was dead code; the app could only show the sample.
     let mut app = GitApp::new();
-    app.load_text("1111111 imported one\n2222222 imported two\n", Source::Imported).unwrap();
-    assert_eq!(app.row_labels(300), ["1111111 imported one", "2222222 imported two"]);
+    app.load("1111111 imported one\n2222222 imported two\n".into(), Source::Imported).unwrap();
+    let rows = app.rows(300);
+    assert_eq!(rows.iter().map(|r| (r.meta.as_str(), r.subject.as_str())).collect::<Vec<_>>(), [("1111111", "imported one"), ("2222222", "imported two")]);
 }
 
 #[test]
@@ -419,7 +421,7 @@ fn detail_scrolls_and_steps_between_commits() {
     assert_eq!(app.screen, Screen::Detail);
     let lines = app.detail_lines();
     assert!(lines.len() > 5);
-    assert!(lines[0].starts_with("a1b2c3d4"));
+    assert!(lines[0].text() == "Add a git log viewer");
     // Audit: detail_scroll changed but was never used; long messages were clipped.
     for _ in 0..100 {
         key(&mut app, Key::Down);
@@ -431,7 +433,7 @@ fn detail_scrolls_and_steps_between_commits() {
     assert_eq!(app.detail_top, 0);
     key(&mut app, Key::Right);
     assert_eq!(app.list.selected, 1);
-    assert!(app.detail_lines()[0].starts_with("b2c3d4e5"));
+    assert!(app.detail_lines()[0].text().starts_with("Fix scroll"));
     key(&mut app, Key::Left);
     key(&mut app, Key::Left);
     assert_eq!(app.list.selected, 0);
@@ -446,11 +448,11 @@ fn detail_scrolls_and_steps_between_commits() {
 fn detail_lines_contain_every_part() {
     let mut app = GitApp::new();
     app.detail_width = 60;
-    let text = app.detail_lines().join("\n");
+    let text = app.detail_lines().iter().map(|l| l.text()).collect::<Vec<_>>().join("\n");
     assert!(text.contains("a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0"));
     assert!(text.contains("refs: HEAD -> main, tag: v0.1"));
     assert!(text.contains("by Alice Chen <alice@example.com>"));
-    assert!(text.contains("on 2026-02-13 09:15"));
+    assert!(text.contains("on Fri 2026-02-13 09:15"));
     assert!(text.contains("Add a git log viewer"));
     assert!(text.contains("Search covers hash, author and message."));
     key(&mut app, Key::Down);
@@ -469,7 +471,6 @@ fn enter_on_an_empty_filter_result_does_nothing() {
     assert!(app.filtered.is_empty());
     assert_eq!(key(&mut app, Key::Enter), Action::Stay);
     assert_eq!(app.screen, Screen::List);
-    assert_eq!(app.selected_meta(), "");
     assert!(app.detail_lines().is_empty());
 }
 
@@ -505,10 +506,10 @@ fn f3_returns_to_the_sample_only_from_an_import() {
     let mut app = GitApp::new();
     key(&mut app, Key::F(3));
     assert_eq!(app.source, Source::Sample);
-    app.load_text(MEDIUM, Source::Imported).unwrap();
+    app.load(MEDIUM.to_string(), Source::Imported).unwrap();
     key(&mut app, Key::F(3));
     assert_eq!(app.source, Source::Sample);
-    assert_eq!(app.commits.len(), 10);
+    assert_eq!(app.total(), 10);
 }
 
 #[test]
@@ -519,26 +520,20 @@ fn saved_roundtrip_and_versions() {
     let back: Saved = serde_json::from_str(&json).unwrap();
     assert_eq!(back, saved);
     app.load_saved(back);
-    assert_eq!(app.commits.len(), 3);
+    assert_eq!(app.total(), 3);
     assert!(!app.read_only);
 
     // A newer record is not interpreted and blocks saving.
     let mut app = GitApp::new();
     app.load_saved(Saved { version: SAVED_VERSION + 1, text: MEDIUM.into() });
     assert!(app.read_only);
-    assert_eq!(app.commits.len(), 10);
+    assert_eq!(app.total(), 10);
 
     // An unparsable stored log blocks saving, shows the sample.
     let mut app = GitApp::new();
     app.load_saved(Saved { version: SAVED_VERSION, text: "garbage".into() });
     assert!(app.read_only);
     assert_eq!(app.source, Source::Sample);
-}
-
-#[test]
-fn selected_meta_shows_author_and_date() {
-    let app = GitApp::new();
-    assert_eq!(app.selected_meta(), "Alice Chen · 2026-02-13 09:15");
 }
 
 #[test]
@@ -571,12 +566,200 @@ fn rows_are_cut_by_width_not_count() {
     // A long log only makes the rows that can be seen, and always the selected one.
     let log: String = (0..500).map(|i| format!("{:07x} commit {i}\n", i + 1)).collect();
     let mut app = GitApp::new();
-    app.load_text(&log, Source::Imported).unwrap();
+    app.load(log, Source::Imported).unwrap();
     for _ in 0..300 {
         key(&mut app, Key::Down);
     }
-    let rows = app.row_labels(300);
-    assert_eq!(rows.len(), 500);
-    assert_eq!(rows[300], "000012d commit 300");
-    assert!(rows[0].is_empty() && rows[499].is_empty());
+    let rows = app.rows(300);
+    assert_eq!(rows.len(), app.list_rows);
+    assert_eq!((rows.last().unwrap().subject.as_str(), rows.last().unwrap().meta.as_str()), ("commit 300", "000012d"));
+}
+
+// ---- 2026-12-23: graphs, pages, activity, memory ----
+
+// What git 2 printed for a small merge.
+const GRAPH: &str = "\
+* commit 248d2d6cbc02b26a4e13a2d59047f77725d0428c
+| Author: Ada B <ada@example.org>
+| Date:   Wed Dec 23 10:32:19 2026 -0600
+|\x20
+|     four
+|    \x20
+|     * commit abcdef1 broke it
+|  \x20
+*   commit fe8ce27e8dc66ca022cc9f49b1be2c5582988b3d
+|\\  Merge: 9ea06d9 0b59f33
+| | Author: Ada B <ada@example.org>
+| | Date:   Wed Dec 23 10:32:18 2026 -0600
+| |\x20
+| |     Merge branch 'side'
+| |\x20
+| * commit 0b59f330a6e7f3a8975ee6c0c4f870c97dc4c6b6
+| | Author: Bea C <bea@example.org>
+| | Date:   Wed Dec 23 10:32:17 2026 -0600
+| |\x20
+| |     two
+| |\x20
+* | commit 9ea06d91471b491834231d3f7b47a95056b4bab5
+|/  Author: Ada B <ada@example.org>
+|   Date:   Wed Dec 23 10:32:16 2026 -0600
+|  \x20
+|       three
+|\x20
+* commit 66a8bc77e8b3d78004a9eea83bb8b03a1c73e470
+  Author: Ada B <ada@example.org>
+  Date:   Wed Dec 23 10:32:15 2026 -0600
+ \x20
+      one
+";
+
+#[test]
+fn a_graph_is_read_like_the_log_without_it() {
+    let c = parse_git_log(GRAPH);
+    assert_eq!(c.iter().map(|c| c.subject.as_str()).collect::<Vec<_>>(), ["four", "Merge branch 'side'", "two", "three", "one"]);
+    assert_eq!(c.iter().map(|c| c.graph.as_str()).collect::<Vec<_>>(), ["*", "*", "| *", "* |", "*"]);
+    assert_eq!((c[0].body.as_str(), c[1].merge.as_str()), ("* commit abcdef1 broke it", "9ea06d9 0b59f33"));
+    assert_eq!((c[2].author.as_str(), c[3].date_short().as_str()), ("Bea C", "2026-12-23 10:32"));
+    let one = parse_git_log("* 248d2d6 (HEAD -> main) four\n*   fe8ce27 Merge branch 'side'\n|\\  \n| * 0b59f33 (side) two\n* | 9ea06d9 three\n|/  \n* 66a8bc7 one\n");
+    assert_eq!(one.iter().map(|c| c.subject.as_str()).collect::<Vec<_>>(), ["four", "Merge branch 'side'", "two", "three", "one"]);
+    assert_eq!((one[2].graph.as_str(), one[2].refs.as_str()), ("| *", "side"));
+}
+
+#[test]
+fn a_starred_line_in_a_message_is_not_a_graph() {
+    let c = parse_git_log("commit 1111111\nAuthor: A <a@b>\nDate:   now\n\n    Subject\n\n    * commit abcdef1 is not one\n* commit abcdef2\n");
+    assert_eq!(c.len(), 1);
+    assert_eq!((c[0].body.as_str(), c[0].graph.as_str()), ("* commit abcdef1 is not one", ""));
+}
+
+#[test]
+fn cut_anywhere_or_mangled_never_panics() {
+    for text in [MEDIUM, GRAPH] {
+        for i in (0..=text.len()).filter(|&i| text.is_char_boundary(i)) {
+            parse_git_log(&text[i..]);
+            for c in parse_git_log(&text[..i]) {
+                assert!(!c.hash.is_empty());
+            }
+        }
+        for (i, ch) in text.char_indices() {
+            let mut t = text.to_string();
+            t.replace_range(i..i + ch.len_utf8(), "é");
+            parse_git_log(&t);
+        }
+    }
+}
+
+#[test]
+fn a_full_log_is_kept_as_text_and_offsets() {
+    let text: String = (0..MAX_COMMITS + 9).map(|i| format!("{:07x} commit number {i}\n", i + 1)).collect();
+    let log = crate::parse::Log::parse(text.clone()).unwrap();
+    assert_eq!((log.len(), log.text()), (MAX_COMMITS, text.as_str()));
+    assert_eq!(log.get(MAX_COMMITS - 1).unwrap().subject, format!("commit number {}", MAX_COMMITS - 1));
+    assert!(log.get(MAX_COMMITS).is_none());
+}
+
+fn typed(app: &mut GitApp, text: &str) {
+    for ch in text.chars() {
+        key(app, Key::Char(ch));
+    }
+}
+
+#[test]
+fn matches_show_while_typing() {
+    let mut app = GitApp::new();
+    key(&mut app, Key::Char('/'));
+    assert_eq!(app.found.len(), 10);
+    for (n, ch) in "scroll".char_indices() {
+        key(&mut app, Key::Char(ch));
+        // The same answer as looking through all of them.
+        let mut fresh = GitApp::new();
+        key(&mut fresh, Key::Char('/'));
+        fresh.search.set(&"scroll"[..n]);
+        key(&mut fresh, Key::Char(ch));
+        assert_eq!(app.found, fresh.found);
+    }
+    assert_eq!((app.found.len(), app.filtered.len()), (2, 10));
+    assert_eq!(app.found_rows(5, 300).len(), 2);
+    key(&mut app, Key::Backspace);
+    key(&mut app, Key::F(3));
+    assert_eq!(app.found.len(), 10);
+}
+
+#[test]
+fn clearing_the_filter_stays_on_the_commit() {
+    let mut app = GitApp::new();
+    key(&mut app, Key::Char('/'));
+    typed(&mut app, "eve");
+    key(&mut app, Key::Enter);
+    key(&mut app, Key::Down);
+    let was = app.selected_commit().unwrap().hash;
+    key(&mut app, Key::Backspace);
+    assert_eq!(app.filtered.len(), 10);
+    assert_eq!(app.selected_commit().unwrap().hash, was);
+}
+
+#[test]
+fn pages_turn_as_in_a_pager() {
+    let log: String = (0..100).map(|i| format!("{:07x} commit {i}\n", i + 1)).collect();
+    let mut app = GitApp::new();
+    app.load(log, Source::Imported).unwrap();
+    app.list_rows = 11;
+    typed(&mut app, "  ");
+    assert_eq!(app.list.selected, 20);
+    typed(&mut app, "b");
+    assert_eq!(app.list.selected, 10);
+    typed(&mut app, "G");
+    assert_eq!(app.list.selected, 99);
+    typed(&mut app, "g");
+    assert_eq!(app.list.selected, 0);
+    key(&mut app, Key::Enter);
+    typed(&mut app, "G g b");
+    assert_eq!(app.detail_top, 0);
+}
+
+#[test]
+fn activity_counts_days_hours_weeks_and_people() {
+    let mut app = GitApp::new();
+    typed(&mut app, "a");
+    assert_eq!(app.screen, Screen::Activity);
+    let a = &app.activity;
+    assert_eq!((a.commits, a.timed), (10, 10));
+    // Friday 13 Feb 2026 at 09:15, as printed.
+    assert_eq!(a.hours[4][9], 1);
+    assert_eq!(a.hours.iter().flatten().map(|&n| n as usize).sum::<usize>(), 10);
+    assert_eq!(a.weeks, [3, 7]);
+    assert_eq!(a.people[0], ("Alice Chen".to_string(), 3));
+    assert_eq!(a.people.iter().map(|p| p.1).sum::<usize>(), 10);
+    assert!(a.sentence().starts_with("Most often on "), "{}", a.sentence());
+    // Someone's own commits, from there; not those that only mention them.
+    key(&mut app, Key::Enter);
+    assert_eq!((app.screen, app.filter.as_str(), app.filtered.len()), (Screen::List, "by:Alice Chen", 3));
+    let mut app = GitApp::new();
+    app.load("commit 1111111\nAuthor: Otto <o@x>\n\n    Mine\n\ncommit 2222222\nAuthor: Finn <f@x>\n\n    Stop watering Otto\n\ncommit 3333333\nAuthor: Ottoline <l@x>\n\n    Hm\n".into(), Source::Imported).unwrap();
+    for (q, n) in [("otto", 3), ("by:otto", 1), ("by:ott", 2), ("by:", 0), ("by:zed", 0)] {
+        key(&mut app, Key::Char('/'));
+        app.search.clear();
+        typed(&mut app, q);
+        key(&mut app, Key::Enter);
+        assert_eq!(app.filtered.len(), n, "{q}");
+    }
+}
+
+#[test]
+fn activity_without_dates_says_so() {
+    let a = crate::activity::Activity::of(parse_git_log("1111111 one\n2222222 two\n").into_iter());
+    assert_eq!((a.commits, a.timed, a.people.len(), a.weeks.len()), (2, 0, 0, 0));
+    assert!(a.sentence().contains("no times"));
+    // Dates far apart only keep the last year of weeks.
+    let far = "commit 1111111\nDate: 2026-01-01\n\n    a\n\ncommit 2222222\nDate: 1999-01-01\n\n    b\n";
+    let a = crate::activity::Activity::of(parse_git_log(far).into_iter());
+    assert_eq!((a.weeks.len(), a.weeks.iter().sum::<u16>()), (crate::activity::WEEKS, 1));
+}
+
+#[test]
+fn what_is_saved_is_what_the_old_version_wrote() {
+    let mut app = GitApp::new();
+    app.load(MEDIUM.to_string(), Source::Imported).unwrap();
+    let new = serde_json::to_string(&app.to_save()).unwrap();
+    assert_eq!(new, serde_json::to_string(&GitApp::saved_for(MEDIUM)).unwrap());
 }
